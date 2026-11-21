@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name                monarch advanced
-// @version             0.5.2
+// @version             0.5.3
 // @description         改进 monarch 的脚本
 // @author              gtfish
 // @license             MIT
@@ -13,6 +13,8 @@
 // @downloadURL         https://raw.githubusercontent.com/tgaochn/tampermonkey_script/master/_common/monarch_adv.js
 
 // ==/UserScript==
+// 0.5.3: 账户页第二次改版: 账户行由 <a class="group/account-row"> 变成 <div class="group/account-row" data-mds="link-overlay">,
+//        href 移到了行内 <a data-mds="link-overlay-overlay"> 上。行选择器去掉 "a" 限制, getAccountKey 改为从行内链接取 id。
 // 0.5.2: 修复 2026-10-09 站点改版后账户页失效 (复选框/总金额消失):
 //        账户行选择器 AccountListItem__Root -> a[class*="group/account-row"]
 //        余额选择器 AccountListItem__StatusSubText.previousElementSibling -> span.fs-mask[data-mds="text"]
@@ -79,13 +81,16 @@
 
     const ACCOUNT_ACCENT_COLOR = "#4a90e2";
 
-    // ! 2026-10-09 Monarch 站点改版: styled-components 类名 -> Tailwind 工具类 + data-external-id
-    // 账户行:   <a class="group/account-row ..." href="/accounts/details/<id>">
-    // 账户余额: <span class="... fs-mask" data-mds="text">$138,792.08</span> (每个账户行恰好一个, 全页 28 个)
-    // 最后更新: <span data-external-id="last-updated-text">, 被多包了两层 div, 不再是余额的兄弟节点
-    // 分组容器 AccountGroupCard__Root 和标题 CardTitle__DEPRECATEDCardTitle 改版后仍然存在, 不用动。
+    // ! Monarch 账户页结构 (2026-10 两次改版后)
+    // 账户行:   <div class="... group/account-row ..." data-mds="link-overlay">
+    //             ├─ <a data-mds="link-overlay-overlay" href="/accounts/details/<id>">   整行点击层 (没有 group/account-row 类名)
+    //             ├─ <a data-external-id="account-details-link" href="/accounts/details/<id>">  sparkline 链接
+    //             └─ <span class="... fs-mask" data-mds="text">$139,391.10</span>   余额 (每行恰好一个)
+    // 注意: 行本身**已经不是 <a>**, 所以选择器不能再限定 a; href 要从行内链接取 (见 getAccountKey)。
+    // 最后更新 <span data-external-id="last-updated-text"> 被多包了两层 div, 不再是余额的兄弟节点。
+    // 分组容器 AccountGroupCard__Root 和标题 CardTitle__DEPRECATEDCardTitle 一直没变, 不用动。
     // 旧类名保留做兜底, querySelectorAll 对同一元素会自动去重。
-    const ACCOUNT_ROW_SELECTOR = 'a[class*="group/account-row"], [class*="AccountListItem__Root"]';
+    const ACCOUNT_ROW_SELECTOR = '[class*="group/account-row"], [class*="AccountListItem__Root"]';
     const ACCOUNT_AMOUNT_SELECTOR = 'span.fs-mask[data-mds="text"]';
     const ACCOUNT_STATUS_SELECTOR = '[data-external-id="last-updated-text"], [class*="AccountListItem__StatusSubText"]';
 
@@ -300,11 +305,20 @@
         } catch (e) {}
     }
 
-    // ! 从账户行链接中提取账户 id 作为持久化的 key
+    // ! 从账户行里提取账户 id 作为持久化的 key
+    // 旧结构: 账户行本身就是 <a href="/accounts/details/<id>">
+    // 新结构: 账户行是 <div class="group/account-row">, href 在内层 <a data-mds="link-overlay-overlay"> 上
     function getAccountKey(item) {
-        const href = item.getAttribute("href") || "";
-        const parts = href.split("/").filter(Boolean);
-        return parts[parts.length - 1] || "";
+        let href = item.getAttribute("href") || "";
+        if (!href) {
+            const link =
+                item.querySelector('a[data-mds="link-overlay-overlay"]') ||
+                item.querySelector('a[href*="/accounts/details/"]');
+            href = (link && link.getAttribute("href")) || "";
+        }
+        // 只取 /accounts/details/ 后面那一段, 免受 "/edit?xxx" 之类后缀影响
+        const m = href.match(/\/accounts\/details\/([^/?#]+)/);
+        return m ? m[1] : "";
     }
 
     // ! 更新账户分组标题: 选中金额 / 总金额 (百分比)
