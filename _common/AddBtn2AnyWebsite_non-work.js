@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AddBtn2AnyWebsite_non-work - 任意网站加入链接按钮
 // @namespace    AddBtn2AnyWebsite_non-work
-// @version      1.3.3
+// @version      1.3.4
 // @description  任意网站加入相关链接 (non-work sites)
 // @author       gtfish
 // @match        https://visa.careerengine.us*
@@ -19,6 +19,7 @@
 // @downloadURL  https://raw.githubusercontent.com/tgaochn/tampermonkey_script/master/_common/AddBtn2AnyWebsite_non-work.js
 
 // ==/UserScript==
+// 1.3.4: ltxlib: added second clipboard button "missav 视频" (https://missav123.com/dm13/en/<content>), shared helper for both
 // 1.3.3: added ltxlib.dpdns.org button (jump to missav search with clipboard content)
 // 1.3.2: steamcommunity workshop: added "my subscriptions" button, buttons stacked vertically (one per row)
 // 1.3.1: added steamcommunity workshop button (jump to items updated in the last 7 days)
@@ -184,33 +185,33 @@
             },
         },
 
-        // ! ltxlib: 用剪切板内容跳转 missav 搜索
+        // ! ltxlib: 用剪切板内容跳转 missav 搜索 / missav 视频
         // https://ltxlib.dpdns.org/
         {
             pattern: /^https:\/\/ltxlib\.dpdns\.org\//,
             buttonPosition: { top: "-10px", left: "1000px" }, // Custom position
             customButtons: (url, utils) => {
-                // 目标 url: https://missav123.com/en/search/[content]
-                const buildSearchUrl = (keyword) => `https://missav123.com/en/search/${encodeURIComponent(keyword)}`;
+                // 读剪切板并拼到 urlPrefix 后面打开; 两个按钮共用同一套逻辑, 只是前缀不同
+                //   missav 搜索: https://missav123.com/en/search/[content]
+                //   missav 视频: https://missav123.com/dm13/en/[content]
+                const createClipboardJumpButton = (btnText, urlPrefix) => {
+                    // 规范化剪切板内容 (去首尾空白 / 换行压成空格) 后跳转
+                    const jumpByText = (text) => {
+                        const keyword = String(text == null ? "" : text).trim().replace(/\s+/g, " ");
+                        if (!keyword) {
+                            utils.showToast("剪切板为空, 无法跳转");
+                            return;
+                        }
+                        window.open(`${urlPrefix}${encodeURIComponent(keyword)}`, "_blank");
+                    };
 
-                // 规范化剪切板内容 (去首尾空白 / 换行压成空格) 后跳转
-                const jumpByText = (text) => {
-                    const keyword = String(text == null ? "" : text).trim().replace(/\s+/g, " ");
-                    if (!keyword) {
-                        utils.showToast("剪切板为空, 无法跳转");
-                        return;
-                    }
-                    window.open(buildSearchUrl(keyword), "_blank");
-                };
+                    // 剪切板读不到时 (浏览器不支持 / 用户未授权) 退化成手动粘贴
+                    const askManually = (reason) => {
+                        const pasted = window.prompt(`${reason}\n请手动粘贴要跳转的内容:`, "");
+                        if (pasted && pasted.trim()) jumpByText(pasted);
+                    };
 
-                // 剪切板读不到时 (浏览器不支持 / 用户未授权) 退化成手动粘贴
-                const askManually = (reason) => {
-                    const pasted = window.prompt(`${reason}\n请手动粘贴要搜索的内容:`, "");
-                    if (pasted && pasted.trim()) jumpByText(pasted);
-                };
-
-                return [
-                    utils.createButtonFromCallback("missav 搜索 (剪切板)", () => {
+                    return utils.createButtonFromCallback(btnText, () => {
                         if (!navigator.clipboard || typeof navigator.clipboard.readText !== "function") {
                             askManually("当前浏览器不支持读取剪切板。");
                             return;
@@ -219,7 +220,13 @@
                             console.error("[ltxlib] failed to read clipboard:", err);
                             askManually("读取剪切板失败 (可能未授权)。");
                         });
-                    }),
+                    });
+                };
+
+                // 嵌套数组 = 多行; 每行一个按钮 => 竖直排列 (放在同一行才是横排)
+                return [
+                    [createClipboardJumpButton("missav 搜索 (剪切板)", "https://missav123.com/en/search/")],
+                    [createClipboardJumpButton("missav 视频 (剪切板)", "https://missav123.com/dm13/en/")],
                 ];
             },
         },
