@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name                monarch advanced
-// @version             0.5.3
+// @version             0.5.4
 // @description         改进 monarch 的脚本
 // @author              gtfish
 // @license             MIT
@@ -13,6 +13,12 @@
 // @downloadURL         https://raw.githubusercontent.com/tgaochn/tampermonkey_script/master/_common/monarch_adv.js
 
 // ==/UserScript==
+// 0.5.4: 修复 2026-11-28 站点改版后账户页失效 (复选框/按钮/总金额全部消失):
+//        分组标题的 CardTitle__DEPRECATEDCardTitle 类名被删掉, 变成普通 span[data-mds="text"],
+//        旧选择器 [class*="CardTitle"] 取不到标题, addAccountOverviewTotal 直接 continue 掉整张卡片。
+//        -> 新增 getAccountGroupTitle(): 先试旧类名, 再按 "卡片内第一个非金额叶子文本节点" 定位标题。
+//        按钮改插到标题**后面** (同一行内), 不再插到标题所在布局容器的外面。
+//        账户行新增 data-account-id, getAccountKey 优先用它 (和旧的 href 里那段 id 完全相同, 老记录不丢)。
 // 0.5.3: 账户页第二次改版: 账户行由 <a class="group/account-row"> 变成 <div class="group/account-row" data-mds="link-overlay">,
 //        href 移到了行内 <a data-mds="link-overlay-overlay"> 上。行选择器去掉 "a" 限制, getAccountKey 改为从行内链接取 id。
 // 0.5.2: 修复 2026-10-09 站点改版后账户页失效 (复选框/总金额消失):
@@ -81,18 +87,61 @@
 
     const ACCOUNT_ACCENT_COLOR = "#4a90e2";
 
-    // ! Monarch 账户页结构 (2026-10 两次改版后)
-    // 账户行:   <div class="... group/account-row ..." data-mds="link-overlay">
+    // ! Monarch 账户页结构 (2026-11-28 改版后)
+    // 分组: <div data-external-id="account-group-card" class="AccountGroupCard__Root-...">   ← 一直没变
+    //   └─ <div data-external-id="card" class="Card__CardRoot-...">                       ← 一直没变
+    //        ├─ 分组头部 div.group/account-group
+    //        │    ├─ 标题 <span class="text-lg font-medium text-content-primary ..." data-mds="text">Investments</span>
+    //        │    │     ↑ 2026-11 起 CardTitle__DEPRECATEDCardTitle 类名没了, 也没有任何 data-external-id,
+    //        │    │       只能靠 "卡片里第一个非金额的叶子文本节点" 认人 (见 getAccountGroupTitle)
+    //        │    └─ 分组总额 <span data-external-id="deprecated-currency" class="fs-mask ...">$528,658.05</span>
+    //        └─ 账户行 div.group/account-row[data-mds="link-overlay"][data-account-id="<id>"]
     //             ├─ <a data-mds="link-overlay-overlay" href="/accounts/details/<id>">   整行点击层 (没有 group/account-row 类名)
     //             ├─ <a data-external-id="account-details-link" href="/accounts/details/<id>">  sparkline 链接
-    //             └─ <span class="... fs-mask" data-mds="text">$139,391.10</span>   余额 (每行恰好一个)
-    // 注意: 行本身**已经不是 <a>**, 所以选择器不能再限定 a; href 要从行内链接取 (见 getAccountKey)。
+    //             └─ <span class="... fs-mask" data-mds="text">$146,799.04</span>   余额 (每行恰好一个)
+    // 注意: 行本身**已经不是 <a>**, 所以选择器不能再限定 a。账户 id 现在直接挂在行上 (data-account-id), 优先用它。
     // 最后更新 <span data-external-id="last-updated-text"> 被多包了两层 div, 不再是余额的兄弟节点。
-    // 分组容器 AccountGroupCard__Root 和标题 CardTitle__DEPRECATEDCardTitle 一直没变, 不用动。
     // 旧类名保留做兜底, querySelectorAll 对同一元素会自动去重。
     const ACCOUNT_ROW_SELECTOR = '[class*="group/account-row"], [class*="AccountListItem__Root"]';
     const ACCOUNT_AMOUNT_SELECTOR = 'span.fs-mask[data-mds="text"]';
     const ACCOUNT_STATUS_SELECTOR = '[data-external-id="last-updated-text"], [class*="AccountListItem__StatusSubText"]';
+
+    // ! 是不是 "金额/百分比" 之类的文本 (用来在标题兜底逻辑里排除干扰项)
+    function isAmountLike(text) {
+        return /[$€£¥]/.test(text) || /^[-+(]?[\d,]*\d[\d,.]*\s*%?\)?$/.test(text);
+    }
+
+    // ! 取标题自己的文字, 排除脚本自己追加进去的总金额 span
+    // (否则第二次运行时 "$528,658.05" 会被 isAmountLike 判成金额, 标题被跳过, 总金额会挂到隔壁节点上)
+    function getTitleOwnText(el) {
+        let text = "";
+        el.childNodes.forEach((n) => {
+            if (n.nodeType === 1 && n.classList && n.classList.contains("monarch-adv-account-total")) return;
+            text += n.textContent;
+        });
+        return text.trim();
+    }
+
+    // ! 定位分组卡片里的标题节点
+    //   ≤2026-10: <span class="CardTitle__DEPRECATEDCardTitle-...">
+    //   2026-11+: 标题退化成普通 <span data-mds="text">, 只剩 tailwind 类名, 没有稳定标识。
+    //             它在卡片里的位置永远是 "第一个非金额的叶子文本节点" (排在 trend/分组总额/账户名之前),
+    //             所以按文档顺序找第一个符合条件且不在账户行里的 [data-mds="text"]。
+    function getAccountGroupTitle(card) {
+        const legacy = card.querySelector('[class*="CardTitle"]');
+        if (legacy) return legacy;
+
+        for (const el of card.querySelectorAll('[data-mds="text"]')) {
+            // 跳过账户行里的文本 (账户名/余额/最后更新)
+            if (el.closest(ACCOUNT_ROW_SELECTOR)) continue;
+            // 只要叶子节点, 跳过套着别的文本节点的容器
+            if (el.querySelector('[data-mds="text"]')) continue;
+            const text = getTitleOwnText(el);
+            if (!text || isAmountLike(text)) continue;
+            return el;
+        }
+        return null;
+    }
 
     // ! 为元素添加中键/Ctrl+点击在新标签页打开的功能
     function addNewTabClickHandlers(el) {
@@ -306,9 +355,14 @@
     }
 
     // ! 从账户行里提取账户 id 作为持久化的 key
+    // 2026-11 起: 账户行上直接有 data-account-id="<id>" (最稳)
     // 旧结构: 账户行本身就是 <a href="/accounts/details/<id>">
-    // 新结构: 账户行是 <div class="group/account-row">, href 在内层 <a data-mds="link-overlay-overlay"> 上
+    // 2026-10: 账户行是 <div class="group/account-row">, href 在内层 <a data-mds="link-overlay-overlay"> 上
+    // 三种来源取到的都是同一个 id, 所以 0.5.1 存的复选框状态不会丢。
     function getAccountKey(item) {
+        const direct = item.getAttribute("data-account-id");
+        if (direct) return direct;
+
         let href = item.getAttribute("href") || "";
         if (!href) {
             const link =
@@ -323,7 +377,7 @@
 
     // ! 更新账户分组标题: 选中金额 / 总金额 (百分比)
     function updateAccountGroupTotal(card) {
-        const title = card.querySelector('[class*="CardTitle"]');
+        const title = getAccountGroupTitle(card);
         if (!title) return;
 
         const items = card.querySelectorAll(ACCOUNT_ROW_SELECTOR);
@@ -369,10 +423,10 @@
         const checkMap = loadAccountCheckMap();
         const groupCards = document.querySelectorAll('[class*="AccountGroupCard__Root"]');
         for (const card of groupCards) {
-            const title = card.querySelector('[class*="CardTitle"]');
+            const title = getAccountGroupTitle(card);
             if (!title) continue;
 
-            // 在标题前添加 全选/清空/反选 按钮
+            // 在标题后添加 全选/清空/反选 按钮
             if (!card.querySelector(".monarch-adv-account-select-all")) {
                 const btnContainer = document.createElement("span");
                 btnContainer.style.cssText = "margin-right: 8px; white-space: nowrap;";
@@ -427,11 +481,10 @@
                 btnContainer.appendChild(clearBtn);
                 btnContainer.appendChild(invertBtn);
 
-                // 插到标题所在列之前 (标题左侧)
-                const titleContainer = title.parentNode;
-                if (titleContainer && titleContainer.parentNode) {
-                    titleContainer.parentNode.insertBefore(btnContainer, titleContainer);
-                }
+                // 插到标题**后面** (仍然在标题所在的那一行/同一个父节点里)
+                // 2026-11 改版后标题的父节点在窄屏下是 display:contents, 直接被当成 grid 的一格;
+                // 插到它外面会把 Monarch 自带的总额挤到下一行, 插到标题前也会顶掉标题那一格。
+                title.parentNode.insertBefore(btnContainer, title.nextSibling);
             }
 
             // 为每个账户行添加 checkbox
