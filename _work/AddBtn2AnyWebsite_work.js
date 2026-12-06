@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AddBtn2AnyWebsite_work
 // @namespace    AddBtn2AnyWebsite_work
-// @version      1.3.1
+// @version      1.4.0
 // @description  任意网站加入相关链接 (work-related sites)
 // @author       gtfish
 // @match        https://teststats.sandbox.indeed.net/*
@@ -12,11 +12,17 @@
 // @match        https://app.datadoghq.com/*
 // @match        https://indeed.atlassian.net/wiki/*
 // @match        https://us-east-2.console.aws.amazon.com/*
+// @match        https://hub.qa.indeed.tech/ai-foundry/infsp/deployments/*
+// @match        https://hub.indeed.tech/ai-foundry/infsp/deployments/*
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
 // @require      https://raw.githubusercontent.com/tgaochn/tampermonkey_script/master/_utils/utils.js
 // @updateURL    https://raw.githubusercontent.com/tgaochn/tampermonkey_script/master/_work/AddBtn2AnyWebsite_work.js
 // @downloadURL  https://raw.githubusercontent.com/tgaochn/tampermonkey_script/master/_work/AddBtn2AnyWebsite_work.js
 
 // ==/UserScript==
+// 1.4.0: add INFSP deployment group nav (hub.indeed.tech / hub.qa.indeed.tech): row1 switches QA/PROD for the same group, row2 jumps to other configurable groups in the same env; group list stored via GM_getValue/GM_setValue, editable from a ⚙ button and the Tampermonkey menu
 // 1.3.0: add S3 bucket URL buttons (copy current url + copy s3:// path derived from bucket + prefix)
 // 1.2.0: gate verbose logging behind CONFIG.DEBUG (waitForUtils polling + [AWS Debug] + 3s setInterval)
 // 1.1.4: add AWS console jump button for sagemaker and cloudwatch
@@ -93,6 +99,99 @@
             CREATE_BTN: '[data-testid="app-navigation-create"]',
         },
     };
+
+    // !! -------- INFSP deployment group nav (hub.indeed.tech / hub.qa.indeed.tech) --------
+    // Group list is user-editable and stored in GM (shared across QA/PROD origins, unlike
+    // localStorage which is per-origin). Used by the customButtonMappings entry below.
+    const INFSP_HOSTS = { QA: "hub.qa.indeed.tech", PROD: "hub.indeed.tech" };
+    const INFSP_GROUPS_KEY = "infsp_deployment_groups";
+    // Each entry is { group, alias }. alias is the short label shown on the button;
+    // when empty, the full group name is shown instead.
+    const INFSP_DEFAULT_GROUPS = [
+        { group: "genserve-triton-rnr-preapply-us", alias: "preapply-us" },
+        { group: "genserve-triton-rnr-preapply-row", alias: "preapply-row" },
+        { group: "genserve-triton-rnr-postapply", alias: "postapply" },
+    ];
+
+    // Normalize a stored entry to { group, alias } — tolerates the old string-only format.
+    function normalizeInfspEntry(e) {
+        if (typeof e === "string") return { group: e.trim(), alias: "" };
+        if (e && typeof e === "object") {
+            return { group: String(e.group || "").trim(), alias: String(e.alias || "").trim() };
+        }
+        return { group: "", alias: "" };
+    }
+
+    function getInfspGroups() {
+        try {
+            const raw = GM_getValue(INFSP_GROUPS_KEY, null);
+            const arr = raw ? JSON.parse(raw) : INFSP_DEFAULT_GROUPS;
+            if (!Array.isArray(arr) || !arr.length) return INFSP_DEFAULT_GROUPS.map(normalizeInfspEntry);
+            const normalized = arr.map(normalizeInfspEntry).filter((e) => e.group);
+            return normalized.length ? normalized : INFSP_DEFAULT_GROUPS.map(normalizeInfspEntry);
+        } catch (error) {
+            console.error("Error reading INFSP groups, using defaults:", error);
+            return INFSP_DEFAULT_GROUPS.map(normalizeInfspEntry);
+        }
+    }
+
+    function saveInfspGroups(groups) {
+        GM_setValue(INFSP_GROUPS_KEY, JSON.stringify(groups));
+    }
+
+    // Button label for a group entry: alias if set, else the full group name.
+    function displayInfspName(entry) {
+        return entry.alias ? entry.alias : entry.group;
+    }
+
+    function getInfspEnv(url) {
+        try {
+            return new URL(url).hostname.includes(".qa.") ? "QA" : "PROD";
+        } catch (error) {
+            return "PROD";
+        }
+    }
+
+    function getInfspGroup(url) {
+        try {
+            const m = new URL(url).pathname.match(/\/ai-foundry\/infsp\/deployments\/([^/?#]+)/);
+            return m ? m[1] : null;
+        } catch (error) {
+            return null;
+        }
+    }
+
+    function buildInfspUrl(env, group) {
+        return `https://${INFSP_HOSTS[env]}/ai-foundry/infsp/deployments/${group}`;
+    }
+
+    // Edit the group list via a multiline dialog, persist to GM, then reload to re-render.
+    // One entry per line as `group, alias` (alias optional; comma separates the two).
+    async function editInfspGroups() {
+        const current = getInfspGroups()
+            .map((e) => (e.alias ? `${e.group}, ${e.alias}` : e.group))
+            .join("\n");
+        const result = await window.utils.createMultilineDialog(
+            "配置 INFSP deployment groups",
+            current,
+            "每行一个: group, alias (alias 可选, 逗号分隔, 留空则显示全名)\n例如:\ngenserve-triton-rnr-preapply-us, preapply-us",
+            "text"
+        );
+        if (result === null) return; // cancelled
+        const groups = String(result)
+            .split("\n")
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .map((line) => {
+                const idx = line.indexOf(",");
+                if (idx === -1) return { group: line, alias: "" };
+                return { group: line.slice(0, idx).trim(), alias: line.slice(idx + 1).trim() };
+            })
+            .filter((e) => e.group);
+        saveInfspGroups(groups);
+        window.utils.showToast(`已保存 ${groups.length} 个 group, 即将刷新`);
+        setTimeout(() => location.reload(), 600);
+    }
 
     // !! custom button config for specific URL patterns
     // When a URL matches a pattern here, these custom buttons will be used instead of the default ones
@@ -223,6 +322,46 @@
                 }
 
                 return buttonElements;
+            },
+        },
+
+        // ! INFSP deployment group nav — two rows: env switch + other groups
+        {
+            pattern: /^https:\/\/hub(\.qa)?\.indeed\.tech\/ai-foundry\/infsp\/deployments\/[^/?#]+.*$/,
+            customButtons: (url, utils) => {
+                const env = getInfspEnv(url);
+                const group = getInfspGroup(url);
+                if (!group) return [];
+
+                // Row 1: switch env for the SAME group; current env shown as a label.
+                const row1 = [];
+                // row1.push(utils.createTextNode("环境: ", null));
+                ["QA", "PROD"].forEach((e) => {
+                    if (e === env) {
+                        row1.push(utils.createTextNode(`[${e}]`, null));
+                    } else {
+                        row1.push(utils.createButtonOpenUrl(e, buildInfspUrl(e, group)));
+                    }
+                });
+                row1.push(utils.createButtonOpenUrl("wiki", "https://indeed.atlassian.net/wiki/spaces/RnR/pages/2561409095/Loading+and+Testing+Butterfly+2.0+Model+in+INFSP"));
+
+                // Row 2: jump to OTHER groups in the SAME env; the current group is skipped.
+                // Label shows the alias when set, else the full group name.
+                const row2 = [];
+                row2.push(utils.createTextNode("groups: ", null));
+                getInfspGroups().forEach((entry) => {
+                    if (entry.group === group) {
+                        // current group — non-clickable chip (marks "you are here", also shows its alias)
+                        row2.push(utils.createTextNode(`[${displayInfspName(entry)}] `, null));
+                    } else {
+                        row2.push(utils.createButtonOpenUrl(displayInfspName(entry), buildInfspUrl(env, entry.group)));
+                    }
+                });
+
+                // Row 3: edit the group list.
+                const row3 = [utils.createButtonFromCallback("⚙ group setup", editInfspGroups)];
+
+                return [row1, row2, row3];
             },
         },
     ];
@@ -621,6 +760,14 @@
             };
 
             utils.initAddBtn2AnyWebsite(scriptConfig);
+
+            // INFSP hub pages: also expose the group-list editor in the Tampermonkey menu
+            if (
+                typeof GM_registerMenuCommand === "function" &&
+                /hub(\.qa)?\.indeed\.tech/.test(window.location.hostname)
+            ) {
+                GM_registerMenuCommand("配置 INFSP deployment groups", editInfspGroups);
+            }
 
             // Verbose debugging: log URL/pattern status and periodically re-check the container.
             // Only runs (and only creates the interval) when CONFIG.DEBUG is enabled.

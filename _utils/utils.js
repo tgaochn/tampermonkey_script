@@ -1,6 +1,7 @@
 // utils.js
 // https://github.com/tgaochn/tampermonkey_script/raw/refs/heads/master/_utils/utils.js
-// version: 0.5.0
+// version: 0.5.1
+// 0.5.1: createButtonFromCallback (and everything built on it - createButtonOpenUrl / createButtonCopyText / ...) now supports middle-click, running the same action; for URL buttons that means opening in a new tab
 // 0.5.0: add showToast / copyToClipboard / legacyCopyText; all copy buttons (createButtonCopyText, copyHypertext) now show a 2s auto-dismiss toast of the copied content
 // 0.4.0: add generic makeDraggable / createDraggableButton / createInputDialog helpers; makeDraggable supports drag handles / ignoreSelector; addBtn2AnyWebsite reuses it (single drag impl); copyHypertext uses navigator.clipboard; add createDraggableButtonGroup (floating draggable + foldable + multi-button toolbar)
 (function (window) {
@@ -254,11 +255,21 @@
             button.onclick = (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                callbackFunc();
+                callbackFunc(e);
             };
         } else {
             button.onclick = callbackFunc;
         }
+        // Middle-click support: run the same action. For URL buttons (createButtonOpenUrl)
+        // the action is window.open, so middle-click opens in a new tab. preventDefault on
+        // mousedown suppresses the browser's middle-click autoscroll.
+        button.addEventListener("mousedown", (e) => {
+            if (e.button === 1) {
+                e.preventDefault();
+                e.stopPropagation();
+                callbackFunc(e);
+            }
+        });
         return button;
     };
 
