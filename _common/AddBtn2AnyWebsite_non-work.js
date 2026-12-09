@@ -225,8 +225,8 @@
 
                 // 嵌套数组 = 多行; 每行一个按钮 => 竖直排列 (放在同一行才是横排)
                 return [
-                    [createClipboardJumpButton("missav 搜索 (剪切板)", "https://missav123.com/en/search/")],
-                    [createClipboardJumpButton("missav 视频 (剪切板)", "https://missav123.com/dm13/en/")],
+                    [createClipboardJumpButton("missav 搜索 (剪切板)", "https://missav123.com/ja/search/")],
+                    [createClipboardJumpButton("missav 视频 (剪切板)", "https://missav123.com/dm13/ja/")],
                 ];
             },
         },
