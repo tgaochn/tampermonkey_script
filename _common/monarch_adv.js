@@ -1,18 +1,30 @@
 // ==UserScript==
 // @name                monarch advanced
-// @version             0.5.4
+// @version             0.6.1
 // @description         改进 monarch 的脚本
 // @author              gtfish
 // @license             MIT
 // @match               https://app.monarch.com/*
 // @match               https://app.monarchmoney.com/*
-// @grant               none
+// @grant               GM_getValue
+// @grant               GM_setValue
+// @grant               GM_registerMenuCommand
 // @run-at              document-idle
 // @require             https://raw.githubusercontent.com/tgaochn/tampermonkey_script/master/_utils/utils.js
 // @updateURL           https://raw.githubusercontent.com/tgaochn/tampermonkey_script/master/_common/monarch_adv.js
 // @downloadURL         https://raw.githubusercontent.com/tgaochn/tampermonkey_script/master/_common/monarch_adv.js
 
 // ==/UserScript==
+// 0.6.1: Net worth 下面从 1 行拆成 2 行, 两行关键字**各自独立配置** (各有自己的 GM key, 菜单里两个入口):
+//        第 1 行 "不含 401K" / 第 2 行 "不含 401K + Roth IRA"。
+//        某一行没匹配到账户时只隐藏该行, 不影响另一行。
+//        配置弹窗标题两行: "配置第 N 行 (标签)." / "任意一个关键字命中 → 整个账户被排除"
+//          (utils 的 h3 默认 white-space: normal 会把 \n 压成空格, 所以弹出来时给它补了 pre-line)。
+//        tooltip 里被排除的账户改成**每个账户单独一行** (账户名太长, 逗号连起来看不清);
+//        容器 white-space 由 nowrap 改成 pre-line, 否则 Chrome 会按元素样式渲染 title, 把换行吞掉。
+// 0.6.0: 新增功能: 账户页顶部 Net worth 卡片的总金额下面多显示一行 "不含退休: $xxx" (= net worth - 退休账户合计)。
+//        退休账户用**账户名关键字**匹配 (子串, 不区分大小写), 存在 GM 存储, 可在 Tampermonkey 菜单里编辑。
+//        为此 @grant 由 none 改成 GM_getValue/GM_setValue/GM_registerMenuCommand (取不到 GM_* 时自动退回 localStorage)。
 // 0.5.4: 修复 2026-11-28 站点改版后账户页失效 (复选框/按钮/总金额全部消失):
 //        分组标题的 CardTitle__DEPRECATEDCardTitle 类名被删掉, 变成普通 span[data-mds="text"],
 //        旧选择器 [class*="CardTitle"] 取不到标题, addAccountOverviewTotal 直接 continue 掉整张卡片。
@@ -180,8 +192,10 @@
         });
     }
 
+    // 负数输出 "-$1,234.56" 而不是 "$-1,234.56" (正数输出与旧版完全一致)
     function formatMoney(amount) {
-        return "$" + amount.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+        const sign = amount < 0 ? "-" : "";
+        return sign + "$" + Math.abs(amount).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
     }
 
     // ! 获取每个分类行的金额
@@ -523,12 +537,229 @@
         sankeyNodes.forEach((node) => addNewTabClickHandlers(node));
     }
 
+    // ! ---------------------------------------------------------------------------
+    // ! Net worth 卡片: 在总金额下面加两行, 分别是 "排除 A 之后" / "排除 A+B 之后" 的金额
+    // !   第 1 行: 不含 401K           = net worth - 命中 EX_RETIREMENT_LINES[0] 关键字的账户
+    // !   第 2 行: 不含 401K + Roth IRA = net worth - 命中 EX_RETIREMENT_LINES[1] 关键字的账户
+    // ! 两行完全独立配置, 各自有自己的 GM key, 菜单里分别编辑。
+    // ! 卡片结构 (2026-12):
+    // !   div[data-external-id="dashboard-widget-amount-header"]
+    // !     ├─ span.fs-mask[data-mds="text"]                        ← net worth 数字
+    // !     └─ div[data-external-id="timeframe-trend-indicator"]    ← "↗ $25,882.43 (4.7%) This month"
+    // ! 我们把自己那个容器插到这个 header 的后面 (同一个父节点), 容器里每行一个 div。
+    // ! ---------------------------------------------------------------------------
+    const NET_WORTH_HEADER_SELECTOR = '[data-external-id="dashboard-widget-amount-header"]';
+    const EX_RETIREMENT_CLASS = "monarch-adv-ex-retirement";
+
+    // 下面两行就是 Net worth 下面显示的两行。想换措辞/加第三行改这里即可。
+    // key 是 GM 存储的 key: 第 1 行沿用 0.6.0 的老 key, 之前配过的关键字不会被重置。
+    const EX_RETIREMENT_LINES = [
+        { key: "monarch_adv_retirement_accounts", label: "不含 401K", defaults: ["401K"] },
+        { key: "monarch_adv_retirement_accounts_2", label: "不含 401K + Roth IRA", defaults: ["401K", "Roth IRA"] },
+    ];
+
+    // 配置弹窗里的说明文字
+    const RETIREMENT_HELP =
+        "每行一个关键字: 账户名里包含该关键字就算命中 (子串匹配, 不区分大小写)。\n" +
+        "任意一个关键字命中 → 整个账户被排除。\n" +
+        "例如:\n401K\nRoth IRA";
+
+    // ! GM 存储 (取不到 GM_* 时退回 localStorage, 方便本地调试或其他管理器)
+    function gmGet(key, fallback) {
+        try {
+            if (typeof GM_getValue === "function") {
+                const v = GM_getValue(key, null);
+                return v === null || v === undefined ? fallback : v;
+            }
+            const v = localStorage.getItem(key);
+            return v === null ? fallback : v;
+        } catch (e) {
+            return fallback;
+        }
+    }
+
+    function gmSet(key, value) {
+        try {
+            if (typeof GM_setValue === "function") {
+                GM_setValue(key, value);
+            } else {
+                localStorage.setItem(key, value);
+            }
+        } catch (e) {}
+    }
+
+    // ! 读取某一行的关键字列表 (容忍 JSON 数组 / 逗号或换行分隔的纯文本)
+    function getPatterns(line) {
+        const raw = gmGet(line.key, null);
+        let arr = null;
+        if (Array.isArray(raw)) {
+            arr = raw;
+        } else if (typeof raw === "string" && raw.trim()) {
+            try {
+                arr = JSON.parse(raw);
+            } catch (e) {
+                arr = raw.split(/[\n,]+/);
+            }
+        }
+        if (!Array.isArray(arr)) return line.defaults.slice();
+        const list = arr.map((x) => String(x == null ? "" : x).trim()).filter(Boolean);
+        return list.length ? list : line.defaults.slice();
+    }
+
+    function savePatterns(line, list) {
+        gmSet(line.key, JSON.stringify(list));
+    }
+
+    // ! 账户名: 账户行里的 .fs-exclude
+    function getAccountName(row) {
+        const el = row.querySelector(".fs-exclude");
+        if (el) return el.textContent.trim();
+        // 兜底: 行内第一个不像金额的 [data-mds="text"] (账户名排在类型/余额/最后更新之前)
+        for (const node of row.querySelectorAll('[data-mds="text"]')) {
+            const text = node.textContent.trim();
+            if (text && !isAmountLike(text)) return text;
+        }
+        return "";
+    }
+
+    // ! 严格解析金额: 隐私模式下会渲染成 "$•••", 这种读不出数字的返回 null (宁可不算, 也不显示错的)
+    function parseAmountEl(el) {
+        if (!el) return null;
+        const raw = el.textContent.trim();
+        if (!raw || /[^\s$+\-(),.0-9]/.test(raw)) return null;
+        const n = parseFloat(raw.replace(/[^0-9.\-]/g, ""));
+        return isNaN(n) ? null : n;
+    }
+
+    // ! 汇总页面上所有命中关键字的账户; 有任何一个读不出金额就返回 null
+    function sumMatchedAccounts(patterns) {
+        const hits = [];
+        for (const row of document.querySelectorAll(ACCOUNT_ROW_SELECTOR)) {
+            const name = getAccountName(row);
+            if (!name) continue;
+            const lower = name.toLowerCase();
+            if (!patterns.some((p) => lower.indexOf(String(p).toLowerCase()) !== -1)) continue;
+            const amount = parseAmountEl(row.querySelector(ACCOUNT_AMOUNT_SELECTOR));
+            if (amount === null) return null;
+            hits.push({ name, amount });
+        }
+        return { total: hits.reduce((sum, h) => sum + h.amount, 0), hits };
+    }
+
+    // ! 算出每一行要显示的文字; 返回 [{ text, tip }]
+    // ! 某一行没匹配到任何账户 (例如分组被折叠), 或金额打码读不出来 -> 这一行自己不显示, 不影响另一行
+    function buildExRetirementRows(total) {
+        const rows = [];
+        for (const line of EX_RETIREMENT_LINES) {
+            const matched = sumMatchedAccounts(getPatterns(line));
+            if (!matched || !matched.hits.length) continue;
+            rows.push({
+                text: `${line.label}: ${formatMoney(total - matched.total)}`,
+                // tooltip: 每个账户单独一行 (账户名很长, 逗号排一起会长到看不清)
+                tip:
+                    `net worth ${formatMoney(total)} - ${line.label.replace(/^不含\s*/, "")} ${formatMoney(matched.total)}\n` +
+                    `已排除 (${matched.hits.length} 个):\n` +
+                    matched.hits.map((h) => `  • ${h.name} (${formatMoney(h.amount)})`).join("\n"),
+            });
+        }
+        return rows;
+    }
+
+    // ! 在 Net worth 总金额下面维护这几行
+    function updateNetWorthExRetirement() {
+        const header = document.querySelector(NET_WORTH_HEADER_SELECTOR);
+        if (!header || !header.parentNode) return; // 不在账户页 / 卡片还没渲染
+        const parent = header.parentNode;
+        const total = parseAmountEl(header.querySelector("span.fs-mask"));
+        const rows = total === null ? [] : buildExRetirementRows(total);
+
+        let box = parent.querySelector(":scope > ." + EX_RETIREMENT_CLASS);
+        if (!rows.length) {
+            if (box) box.remove();
+            return;
+        }
+
+        if (!box) {
+            box = document.createElement("div");
+            box.className = EX_RETIREMENT_CLASS;
+            // white-space 必须是 pre-line: Chrome 会按元素的 white-space 渲染 title 提示框,
+            // 用 nowrap 时 tooltip 里的换行会被吞掉, 挤成一整行。
+            box.style.cssText = "font-size: 13px; line-height: 1.6; opacity: 0.75; white-space: pre-line; cursor: help;";
+            parent.insertBefore(box, header.nextSibling);
+        }
+
+        // 内容没变就不动 DOM (避免和 MutationObserver 互相触发)
+        const existing = [...box.children];
+        const unchanged =
+            existing.length === rows.length &&
+            rows.every((r, i) => existing[i].textContent === r.text && existing[i].title === r.tip);
+        if (unchanged) return;
+
+        box.replaceChildren(
+            ...rows.map((r) => {
+                const div = document.createElement("div");
+                div.textContent = r.text;
+                div.title = r.tip;
+                return div;
+            })
+        );
+    }
+
+    // ! 编辑某一行的关键字 (Tampermonkey 菜单里点开)
+    async function editRetirementPatterns(index) {
+        const line = EX_RETIREMENT_LINES[index];
+        if (!line) return;
+        const utils = window.utils;
+        const current = getPatterns(line).join("\n");
+        // 说明文字放在标题里 (utils 的弹窗只有标题和 placeholder, 而 placeholder 在有内容时不显示)
+        const title = `配置第 ${index + 1} 行 (${line.label}). \n任意一个关键字命中 → 整个账户被排除`;
+        let result;
+        if (utils && typeof utils.createMultilineDialog === "function") {
+            const pending = utils.createMultilineDialog(title, current, RETIREMENT_HELP, "text");
+            // utils 的标题是 <h3 textContent = title>, 默认 white-space: normal 会把 \n 压成空格, 标题还是一行。
+            // createMultilineDialog 是同步把 DOM 挂到 body 上的, 所以这里能立刻抓到它并补上 pre-line。
+            document.querySelectorAll("h3").forEach((h) => {
+                if (h.textContent === title) h.style.whiteSpace = "pre-line";
+            });
+            result = await pending;
+        } else {
+            result = window.prompt(`${title}\n\n${RETIREMENT_HELP}`, current);
+        }
+        if (result === null || result === undefined) return; // 取消
+
+        const list = String(result)
+            .split(/[\n,]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+        savePatterns(line, list.length ? list : line.defaults.slice());
+        updateNetWorthExRetirement();
+        if (utils && typeof utils.showToast === "function") {
+            utils.showToast(`第 ${index + 1} 行关键字: ${list.join(" | ") || "(默认)"}`);
+        }
+    }
+
+    let menuRegistered = false;
+
+    // ! 注册 Tampermonkey 菜单 (只注册一次): 两行各一个入口
+    function registerMenuCommands() {
+        if (menuRegistered) return;
+        menuRegistered = true;
+        try {
+            if (typeof GM_registerMenuCommand === "function") {
+                EX_RETIREMENT_LINES.forEach((line, i) => {
+                    GM_registerMenuCommand(`配置第 ${i + 1} 行: ${line.label}`, () => editRetirementPatterns(i));
+                });
+            }
+        } catch (e) {}
+    }
+
     function debouncedUpdate() {
         if (debounceTimer) clearTimeout(debounceTimer);
         debounceTimer = setTimeout(() => {
             addExpenseTotal();
             addAccountOverviewTotal();
             addSankeyNewTabSupport();
+            updateNetWorthExRetirement();
         }, 300);
     }
 
@@ -536,6 +767,8 @@
         addExpenseTotal();
         addAccountOverviewTotal();
         addSankeyNewTabSupport();
+        updateNetWorthExRetirement();
+        registerMenuCommands();
 
         const observer = new MutationObserver(debouncedUpdate);
         observer.observe(document.body, {
