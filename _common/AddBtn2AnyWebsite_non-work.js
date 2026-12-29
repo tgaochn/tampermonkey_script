@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AddBtn2AnyWebsite_non-work - 任意网站加入链接按钮
 // @namespace    AddBtn2AnyWebsite_non-work
-// @version      1.3.4
+// @version      1.3.5
 // @description  任意网站加入相关链接 (non-work sites)
 // @author       gtfish
 // @match        https://visa.careerengine.us*
@@ -13,12 +13,14 @@
 // @match        https://www.energyogre.com/*
 // @match        https://www.amazon.com/gp/*
 // @match        https://steamcommunity.com/workshop/browse/*
+// @match        https://steamcommunity.com/sharedfiles/filedetails/*
 // @match        https://ltxlib.dpdns.org/*
 // @require      https://raw.githubusercontent.com/tgaochn/tampermonkey_script/master/_utils/utils.js
 // @updateURL    https://raw.githubusercontent.com/tgaochn/tampermonkey_script/master/_common/AddBtn2AnyWebsite_non-work.js
 // @downloadURL  https://raw.githubusercontent.com/tgaochn/tampermonkey_script/master/_common/AddBtn2AnyWebsite_non-work.js
 
 // ==/UserScript==
+// 1.3.5: steamcommunity workshop item page: added "搜索中文" button (search <item title> + 中文 in the appid=294100 workshop)
 // 1.3.4: ltxlib: added second clipboard button "missav 视频" (https://missav123.com/dm13/en/<content>), shared helper for both
 // 1.3.3: added ltxlib.dpdns.org button (jump to missav search with clipboard content)
 // 1.3.2: steamcommunity workshop: added "my subscriptions" button, buttons stacked vertically (one per row)
@@ -181,6 +183,42 @@
                 return [
                     [utils.createButtonOpenUrl("默认全mod", recentUrl)],
                     [utils.createButtonOpenUrl("我的订阅", subscribedUrl)],
+                ];
+            },
+        },
+
+        // ! steamcommunity workshop item page: 搜索 "标题 + 中文"
+        // https://steamcommunity.com/sharedfiles/filedetails/?id=123456
+        {
+            pattern: /^https:\/\/steamcommunity\.com\/sharedfiles\/filedetails\/\?.*\bid=\d+/,
+            buttonPosition: { top: "-10px", left: "1000px" }, // Custom position
+            customButtons: (url, utils) => {
+                const APPID = "294100"; // 工坊 appid (RimWorld)
+                const SEARCH_SUFFIX = " 中文 汉化"; // 标题后追加的搜索关键词 (不想要空格就改成 "中文")
+
+                // 标题在点击时再取, 避免页面异步渲染时取到空值 (元素见 .workshopItemTitle, 如 "Keyz' Allow Utilities")
+                const getItemTitle = () => {
+                    const el = document.querySelector(".workshopItemTitle");
+                    const fromEl = el && el.textContent ? el.textContent.trim() : "";
+                    if (fromEl) return fromEl.replace(/\s+/g, " ");
+                    // 兜底 1: og:title
+                    const og = document.querySelector('meta[property="og:title"]');
+                    const fromOg = og && og.content ? og.content.trim() : "";
+                    if (fromOg) return fromOg.replace(/\s+/g, " ");
+                    // 兜底 2: document.title, 形如 "Steam 创意工坊::<title>"
+                    return document.title.replace(/^[^:]*::\s*/, "").trim().replace(/\s+/g, " ");
+                };
+
+                return [
+                    utils.createButtonFromCallback("rimworld mod 搜索: {title} + 中文", () => {
+                        const title = getItemTitle();
+                        if (!title) {
+                            utils.showToast("未找到当前 mod 的标题");
+                            return;
+                        }
+                        const searchUrl = `https://steamcommunity.com/workshop/browse/?appid=${APPID}&searchtext=${encodeURIComponent(title + SEARCH_SUFFIX)}`;
+                        window.open(searchUrl, "_blank");
+                    }),
                 ];
             },
         },
