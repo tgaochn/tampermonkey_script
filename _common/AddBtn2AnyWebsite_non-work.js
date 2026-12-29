@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AddBtn2AnyWebsite_non-work - 任意网站加入链接按钮
 // @namespace    AddBtn2AnyWebsite_non-work
-// @version      1.3.5
+// @version      1.3.6
 // @description  任意网站加入相关链接 (non-work sites)
 // @author       gtfish
 // @match        https://visa.careerengine.us*
@@ -20,6 +20,7 @@
 // @downloadURL  https://raw.githubusercontent.com/tgaochn/tampermonkey_script/master/_common/AddBtn2AnyWebsite_non-work.js
 
 // ==/UserScript==
+// 1.3.6: steamcommunity workshop item page: search buttons stacked vertically; strip bracketed content from the title before searching
 // 1.3.5: steamcommunity workshop item page: added "搜索中文" button (search <item title> + 中文 in the appid=294100 workshop)
 // 1.3.4: ltxlib: added second clipboard button "missav 视频" (https://missav123.com/dm13/en/<content>), shared helper for both
 // 1.3.3: added ltxlib.dpdns.org button (jump to missav search with clipboard content)
@@ -209,16 +210,37 @@
                     return document.title.replace(/^[^:]*::\s*/, "").trim().replace(/\s+/g, " ");
                 };
 
-                return [
-                    utils.createButtonFromCallback("rimworld mod 搜索: {title} + 中文", () => {
-                        const title = getItemTitle();
-                        if (!title) {
+                // 标题优化 (仅用于搜索): 去掉括号里的内容
+                // 例: "[LTE] Bunk Beds (Unofficial 1.7 Update)" -> "Bunk Beds"
+                const optimizeTitle = (title) => {
+                    const cleaned = title
+                        .replace(/\[(?:[^\[\]]|\[[^\[\]]*\])*\]/g, " ") // [...]
+                        .replace(/\((?:[^()]|\([^()]*\))*\)/g, " ") // (...)
+                        .replace(/【[^】]*】/g, " ") // 【...】
+                        .replace(/（[^）]*）/g, " ") // （...）
+                        .replace(/［[^］]*］/g, " ") // ［...］
+                        .replace(/\s+/g, " ")
+                        .trim();
+                    // 标题全是括号内容时退回原标题, 避免搜空
+                    return cleaned || title;
+                };
+
+                const createSearchButton = (btnText, suffix) =>
+                    utils.createButtonFromCallback(btnText, () => {
+                        const rawTitle = getItemTitle();
+                        if (!rawTitle) {
                             utils.showToast("未找到当前 mod 的标题");
                             return;
                         }
-                        const searchUrl = `https://steamcommunity.com/workshop/browse/?appid=${APPID}&searchtext=${encodeURIComponent(title + SEARCH_SUFFIX)}`;
+                        const keyword = optimizeTitle(rawTitle) + suffix;
+                        const searchUrl = `https://steamcommunity.com/workshop/browse/?appid=${APPID}&searchtext=${encodeURIComponent(keyword)}`;
                         window.open(searchUrl, "_blank");
-                    }),
+                    });
+
+                // 嵌套数组 = 多行; 每行一个按钮 => 竖直排列 (放在同一行才是横排)
+                return [
+                    [createSearchButton("rimworld mod 搜索: {title} + 中文", SEARCH_SUFFIX)],
+                    [createSearchButton("rimworld mod 搜索: {title}", "")],
                 ];
             },
         },
