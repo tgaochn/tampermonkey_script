@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AddBtn2AnyWebsite_non-work - 任意网站加入链接按钮
 // @namespace    AddBtn2AnyWebsite_non-work
-// @version      1.3.6
+// @version      1.3.7
 // @description  任意网站加入相关链接 (non-work sites)
 // @author       gtfish
 // @match        https://visa.careerengine.us*
@@ -13,6 +13,7 @@
 // @match        https://www.energyogre.com/*
 // @match        https://www.amazon.com/gp/*
 // @match        https://steamcommunity.com/workshop/browse/*
+// @match        https://steamcommunity.com/workshop/filedetails/*
 // @match        https://steamcommunity.com/sharedfiles/filedetails/*
 // @match        https://ltxlib.dpdns.org/*
 // @require      https://raw.githubusercontent.com/tgaochn/tampermonkey_script/master/_utils/utils.js
@@ -191,7 +192,7 @@
         // ! steamcommunity workshop item page: 搜索 "标题 + 中文"
         // https://steamcommunity.com/sharedfiles/filedetails/?id=123456
         {
-            pattern: /^https:\/\/steamcommunity\.com\/sharedfiles\/filedetails\/\?.*\bid=\d+/,
+            pattern: /^https:\/\/steamcommunity\.com\/(sharedfiles|workshop)\/filedetails\/\?.*\bid=\d+/,
             buttonPosition: { top: "-10px", left: "1000px" }, // Custom position
             customButtons: (url, utils) => {
                 const APPID = "294100"; // 工坊 appid (RimWorld)
